@@ -24,9 +24,9 @@ description: "豆包会话整理知识化子技能（L3 提炼/全文本重抽 �
    ↓
 l3_digest.py --root <root> [--mode full|balanced] [--tiers A,B,C] [--only-not-full]
    ↓ 按 manifest.json 逐项派独立子 Agent（分段批并行派多个）产出 jsonl（详见下方「全文本精读重抽 SOP」）
-l3_apply.py --root <root> --batch N --digest-dir <work> --out-dir <work>   # 分段自动收齐合并 + 硬校验 + 原子幂等写 + 写 cards_provenance.json
+l3_apply.py --root <root> --batch N --digest-dir <work> --out-dir <work>   # 分段自动收齐合并 + 硬校验（含控制字符/换行拦截） + 原子幂等写 + 写 cards_provenance.json
    ↓ 全部目标批次合并完后，一次性跑后续（中途不要每批都跑 L4）：
-l4_build.py --root <root> [--out-ess <目录>]   # 03-精华 聚合：同文合并多来源、扩脱敏、动态总览
+l4_build.py --root <root> [--out-ess <目录>]   # 03-精华 聚合：同文合并多来源、扩脱敏、控制字符兜底清洗、动态总览
    ↓
 ledger_build.py --root <root>                  # 生成统一 candidates.jsonl（如需台账）
 ledger_check.py --root <root>                  # 勾稽、非空 reason、真 evidence、非 v1 校验 -> exit 0/1
@@ -118,7 +118,7 @@ python -B -X utf8 "$SCRIPTS\l3_progress.py" --root "$ROOT" --digest-dir "$WORK" 
 
 ### 第 4 步：其他参考命令与常见错误处理
 - 查看总进度不派任务：把 `--next` 去掉跑 `l3_progress.py` 即可返回纯统计摘要 JSON（不输出待办任务列表）。
-- `l3_apply.py` 退出码说明：`0` 合并成功；`2` 缺文件/漏会话（不用手工处理，下一轮 `--next` 会自动派发缺失草稿）；`1` 硬校验失败（看 stdout 具体错误：报 `asset.type 非法` 则把非法值改成四类之一或合理别名；报 `ref 越界` 则让子 Agent 重读该会话对应序号附近的原文修正 `i`）。
+- `l3_apply.py` 退出码说明：`0` 合并成功；`2` 缺文件/漏会话（不用手工处理，下一轮 `--next` 会自动派发缺失草稿）；`1` 硬校验失败（看 stdout 具体错误：报 `asset.type 非法` 则把非法值改成四类之一或合理别名；报 `ref 越界` 则让子 Agent 重读该会话对应序号附近的原文修正 `i`；报 `含非法控制字符/换行符` 则说明 Windows 路径反斜杠在 JSON 中被误当转义（如 `\b`、`\n`），让子 Agent 把路径写成双反斜杠或正斜杠并保持单行）。
 
 ## 脚本与参数
 
@@ -126,9 +126,9 @@ python -B -X utf8 "$SCRIPTS\l3_progress.py" --root "$ROOT" --digest-dir "$WORK" 
 |---|---|---|
 | `scripts/snapshot_io.py` | 作为库导入 | `load_msgs(cid, snap_dir, clean=True/False)` 索引不变；`clean_text` 去 entities URL 噪声；`clip_head_tail` 显式标注省略字数 |
 | `scripts/l3_digest.py` | `--root` 必填；`--out-dir`（默认 `04-状态/l3_digest`）；`--tiers A,B,C`；`--mode full\|balanced`（默认 `full`）；`--msg-cap 4000`（0 表示单条完全不截断）；`--batch-chars 65000`；`--seg-chars 45000`；`--only-missing`（按 `cards.jsonl` 覆盖）；`--only-not-full`（按 provenance 的 `mode=full` 跳过）；`--ids-file`；`--extra-ids`；`--state-dir`（可选，进度状态目录，默认 `04-状态`） | 生成软折行 `batch_XXX.txt`（分段批生成 `batch_XXX_partK.txt`）、含 `lines`/`out_file`/`segments` 的 `manifest.json`、`run_meta.json`、`抽取指令.md`；重切自动归档旧草稿到 `_archive_*` |
-| `scripts/l3_apply.py` | `--root`、`--batch N` 必填；`--digest-dir`；`--out-dir`；`--cards`；`--state-dir`（测试隔离用）；`--strict-new` | 分段批先查全 part 再合并去重 → 温和自动归一化（单文本 dict 提取字符串、`ref` U/A 角色自动对齐、常见资产类型别名映射）→ 全量硬校验 → 原子写 `cards.jsonl` 并增量更新 `cards_provenance.json`。**必须串行调用，不可并发跑多个** |
+| `scripts/l3_apply.py` | `--root`、`--batch N` 必填；`--digest-dir`；`--out-dir`；`--cards`；`--state-dir`（测试隔离用）；`--strict-new` | 分段批先查全 part 再合并去重 → 温和自动归一化（单文本 dict 提取字符串、`ref` U/A 角色自动对齐、常见资产类型别名映射）→ 全量硬校验（含所有字符串字段禁止控制字符/换行，防止 Windows 路径反斜杠被 JSON 误转义）→ 原子写 `cards.jsonl` 并增量更新 `cards_provenance.json`。**必须串行调用，不可并发跑多个** |
 | `scripts/l3_progress.py` | `--root`、`--digest-dir` 必填/指定；`--out-dir`；`--state-dir`；`--cards`；`--next`；`--limit`（默认 3）；`--skip-batch N` / `--unskip-batch N` | 单命令状态与调度器。不加 `--next` 输出进度摘要；加 `--next` 输出一个 `merge`（直接执行其 `merge_command`）或 `dispatch`（派子 Agent 写 `tasks` 列出的输出，返回前已自动创建好输出父目录）或 `done`（执行 `finalize_commands`）。草稿是否就绪同时校验“行数 + JSON 合法性 + conversation_id 清单完全一致”，漏写/重复/写错会话都会自动重派；完全靠 `cards_provenance.json` 与磁盘草稿实时状态判断，无需手工维护进度文件 |
-| `scripts/l4_build.py` | `--root`；`--cards`；`--out-ess`（默认 `03-精华`，可指向临时目录演练） | 主题映射沿用 14 个固定主题（保证笔记路径稳定）；同主题内归一化同文合并为一条并列全部来源链接；清除 `.v1` 依赖；手机号/证件/银行卡/sk密钥/JWT/常见 token 赋值脱敏；ref 越界或角色异常打印警告不崩溃 |
+| `scripts/l4_build.py` | `--root`；`--cards`；`--out-ess`（默认 `03-精华`，可指向临时目录演练） | 主题映射沿用 14 个固定主题（保证笔记路径稳定）；同主题内归一化同文合并为一条并列全部来源链接；清除 `.v1` 依赖；手机号/证件/银行卡/sk密钥/JWT/常见 token 赋值脱敏；输出前兜底清洗控制字符（误入的 `\x08/\x0b/\x0c` 等还原为 `\b/\v/\f`，单行字段真换行转为字面 `\n`）；ref 越界或角色异常打印警告不崩溃 |
 | `scripts/ledger_build.py` | `--root`；`--rules`（默认 `<root>/05-知识卡片/work/ledger_rules.json`）；`--ledger-dir` | 只解析当前非 `.v1` 笔记；`source_key = 主题#章节#sha1(cid+norm_text)[:12]`；先匹配项目 curated 规则，其余按 U→T→项目内部词→资产词→参考规则分流；`SnapshotEvidence` 检索本地快照给真实字面命中率 |
 | `scripts/ledger_check.py` | `--root`；`--ledger`；`--report` | 校验笔记候选集合与台账 `source_key` 集合相等、`reason` 全非空、`deferred.missing` 非空、无 `.v1` 错指、无套话、U_KW 必为 U、created 指纹不重、卡片 `note/snapshot`/HTML 真实存在；最后写报告再按结果退出 |
 | `scripts/l5_check.py` | `--root`；`--out`（默认 `04-状态/校验报告.md`）；`--seed`；`--strict` | 实扫索引与快照算记录覆盖、截断 item 去重数、最早页 `has_more`（读 `config.json` 的 `excludeIds` 与 `cloudCleared`）、字段一致性、脱敏扫描、20 条固定种子抽样，并读 `cards_provenance.json` 给出 `full` 全文本提炼占比 |

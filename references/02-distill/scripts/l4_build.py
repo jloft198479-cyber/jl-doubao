@@ -7,7 +7,8 @@
 - 总览数字与档位分布全部由输入动态计算，不再写死“1659（A 374…）”。
 - 资产库还原原文时校验 ref 的序号边界与 U/A 角色，越界记录警告而不是崩溃；索引位置与 L3 完全一致。
 - 脱敏覆盖手机号、身份证、银行卡、API Key（sk- 等）、JWT、常见 key/token/secret 赋值。
-"""
+- 输出兜底清洗：把历史卡片中误入的控制字符还原为对应反斜杠文本（如 \\x0b→\\v），
+  并在单行摘要/列表项中把换行转义为 \\n，避免 Windows 路径反斜杠被 JSON 转义吞掉后弄脏 03-精华。"""
 import argparse
 import collections
 import glob
@@ -93,7 +94,26 @@ def theme_of(c):
     return '其他杂项问答'
 
 
-def mask(s):
+CTRL_CHAR_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+CTRL_TO_BACKSLASH = {
+    '\x01': '\\1', '\x07': '\\7', '\x08': '\\b', '\x0b': '\\v', '\x0c': '\\f',
+}
+
+
+def clean_controls(s, flatten_newlines=False):
+    """还原/清理历史卡片误入的控制字符；单行字段用 flatten_newlines 把真换行转为字面 \\n。"""
+    if not isinstance(s, str):
+        return s
+    s = CTRL_CHAR_RE.sub(
+        lambda m: CTRL_TO_BACKSLASH.get(m.group(0), f'\\x{ord(m.group(0)):02x}'), s
+    )
+    if flatten_newlines:
+        s = s.replace('\r\n', '\\n').replace('\r', '\\n').replace('\n', '\\n')
+    return s
+
+
+def mask(s, flatten_newlines=False):
+    s = clean_controls(s, flatten_newlines=flatten_newlines)
     s = re.sub(r'(?<!\d)1[3-9]\d{9}(?!\d)', '***', s)
     s = re.sub(r'(?<!\d)\d{17}[\dXx](?!\d)', '***', s)
     s = re.sub(r'(?<!\d)\d{16,19}(?!\d)', '***', s)
@@ -101,6 +121,10 @@ def mask(s):
     s = re.sub(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b', '***', s)
     s = re.sub(r'((?:api[_-]?key|token|secret|password|passwd)\s*[:=]\s*[\'"]?)[A-Za-z0-9_\-]{12,}', r'\1***', s, flags=re.I)
     return s
+
+
+def one_line(s):
+    return clean_controls(str(s), flatten_newlines=True)
 
 
 def norm_text(s):
@@ -126,7 +150,7 @@ def render_bullets(pairs, indent_up=2):
     out = []
     for _, (text, date, cids) in groups.items():
         links_s = ' / '.join(link(c, up=indent_up) for c in cids)
-        out.append(f"- {mask(text)}（{date}，{links_s}）")
+        out.append(f"- {mask(text, flatten_newlines=True)}（{date}，{links_s}）")
     return out
 
 
@@ -177,7 +201,7 @@ def main():
         n = 0
         for c in cs:
             for a in c.get('assets') or []:
-                L.append(f"- 【{a['type']}】{a['name']}：{a.get('summary', '')}（{c['date']}，{link(c['conversation_id'], 2)}；原文见 [资产库](../资产库/{a['type']}.md)）")
+                L.append(f"- 【{a['type']}】{one_line(a.get('name', ''))}：{one_line(a.get('summary', ''))}（{c['date']}，{link(c['conversation_id'], 2)}；原文见 [资产库](../资产库/{a['type']}.md)）")
                 n += 1
         if not n:
             L.append('- （无）')
@@ -190,8 +214,9 @@ def main():
         L.append('| 日期 | 会话 | 一句话 |')
         L.append('|---|---|---|')
         for c in cs:
-            ol = mask(one_liner(c)).replace('|', '｜')[:70]
-            L.append(f"| {c['date']} | [{c['title'].replace('|', '｜')}](../../02-原始快照/{c['conversation_id']}.json) | {ol} |")
+            ol = mask(one_liner(c), flatten_newlines=True).replace('|', '｜')[:70]
+            ttl = one_line(c.get('title', '')).replace('|', '｜')
+            L.append(f"| {c['date']} | [{ttl}](../../02-原始快照/{c['conversation_id']}.json) | {ol} |")
         open(os.path.join(ess, '主题', th + '.md'), 'w', encoding='utf-8', newline='\n').write('\n'.join(L) + '\n')
 
     # ---------- 资产库 ----------
@@ -225,10 +250,10 @@ def main():
                         txt = msgs[idx]['text']
             if not txt:
                 warns.append(f'{cid} 资产 ref 无法定位，未伪造原文: {ref} {a.get("name")}')
-            L.append(f"## {a['name']}")
+            L.append(f"## {one_line(a.get('name', ''))}")
             L.append('')
-            L.append(f"- 摘要：{a.get('summary', '')}")
-            L.append(f"- 来源：[{cid}](../../02-原始快照/{cid}.json)｜{c['title']}｜{c['date']}｜{c['cluster']}｜ref `{ref}`")
+            L.append(f"- 摘要：{one_line(a.get('summary', ''))}")
+            L.append(f"- 来源：[{cid}](../../02-原始快照/{cid}.json)｜{one_line(c.get('title', ''))}｜{c['date']}｜{c['cluster']}｜ref `{ref}`")
             L.append('')
             fence = '````' if '````' not in txt else '`````'
             L.append(f"{fence}text")
@@ -284,8 +309,9 @@ def main():
         L.append('| 日期 | 会话 | 一句话摘要 |')
         L.append('|---|---|---|')
         for c in sorted(cs, key=lambda x: x['date'], reverse=True):
-            ol = mask(one_liner(c)).replace('|', '｜')[:80]
-            L.append(f"| {c['date']} | [{c['title'].replace('|', '｜')}](../02-原始快照/{c['conversation_id']}.json) | {ol} |")
+            ol = mask(one_liner(c), flatten_newlines=True).replace('|', '｜')[:80]
+            ttl = one_line(c.get('title', '')).replace('|', '｜')
+            L.append(f"| {c['date']} | [{ttl}](../02-原始快照/{c['conversation_id']}.json) | {ol} |")
         L.append('')
     open(os.path.join(ess, '总览.md'), 'w', encoding='utf-8', newline='\n').write('\n'.join(L) + '\n')
 

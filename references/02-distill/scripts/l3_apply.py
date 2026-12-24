@@ -12,7 +12,8 @@
    重跑同一批幂等不重复。
 3. 硬校验：asset.type 仅限 提示词/脚本/文案模板/书单资源（非法 type 在旧版会被 L4 静默塞进脚本桶）；
    conclusions/decisions/todos/tags 必须为字符串数组；ref 格式、消息序号边界与 U/A 角色一致；
-   列表外 id、缺清单 id、非 no_value 却四类全空一律拒绝。
+   列表外 id、缺清单 id、非 no_value 却四类全空一律拒绝；
+   所有字符串字段禁止出现控制字符或换行（拦截 Windows 路径反斜杠被误写成 \b/\n 等 JSON 转义导致的脏数据）。
 4. 原子写整文件 + 追加式写 cards_provenance.json（记录每个 cid 的 mode 与覆盖率），支持断点续跑。
 """
 import argparse
@@ -87,6 +88,38 @@ ASSET_TYPE_ALIASES = {
     '文案': '文案模板', '模板': '文案模板', '话术模板': '文案模板', '话术': '文案模板',
     '书单': '书单资源', '资源': '书单资源', '书籍': '书单资源',
 }
+
+CTRL_CHAR_RE = re.compile(r'[\x00-\x1f\x7f]')
+
+
+def _iter_strings(obj, path=''):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _iter_strings(v, f'{path}.{k}' if path else str(k))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _iter_strings(v, f'{path}[{i}]')
+    elif isinstance(obj, str):
+        yield path, obj
+
+
+def find_control_char_errors(card, cid):
+    """拒绝卡片任意字符串字段里的控制字符/换行，防止 Windows 路径被 JSON 转义悄悄吞字。"""
+    errs = []
+    for path, val in _iter_strings(card):
+        m = CTRL_CHAR_RE.search(val)
+        if not m:
+            continue
+        ch = m.group(0)
+        code = ord(ch)
+        kind = '换行符' if ch in '\r\n' else '控制字符'
+        errs.append(
+            f'{cid} 字段 {path} 含非法{kind} U+{code:04X}（L3 卡片字段必须是单行文本；'
+            f'Windows 路径反斜杠请在 JSON 中写成双反斜杠或改用正斜杠，避免 \\b/\\n 等被转义成控制字符）'
+        )
+        if len(errs) >= 5:
+            break
+    return errs
 
 
 def merge_card_group(group):
@@ -230,6 +263,7 @@ def main():
 
     for c in new:
         cid = c['conversation_id']
+        errs.extend(find_control_char_errors(c, cid))
         if args.strict_new and any(str(x.get('conversation_id')) == cid for x in existing):
             errs.append(f'已在 cards.jsonl(--strict-new): {cid}')
         if cid in idx_map:
